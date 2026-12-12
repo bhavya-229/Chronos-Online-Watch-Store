@@ -1,112 +1,256 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
+import { ToastContext } from '../context/ToastContext';
+import { formatINR, formatDate, formatDateTime, ORDER_STATUS_CONFIG } from '../utils/format';
+import { usePageTitle } from '../utils/seo';
 import {
-  Package, MapPin, CreditCard, CheckCircle, Clock,
-  Truck, XCircle, ArrowLeft, ShoppingBag
+  Package,
+  MapPin,
+  CreditCard,
+  CheckCircle2,
+  Clock,
+  Truck,
+  XCircle,
+  ArrowLeft,
+  ShoppingBag,
+  Printer,
+  Gift,
+  Award,
+  RotateCcw,
+  X,
 } from 'lucide-react';
-const formatINR = (amount) =>
-  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount);
-const formatDate = (dateStr) =>
-  new Date(dateStr).toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
-const formatDateTime = (dateStr) =>
-  new Date(dateStr).toLocaleString('en-IN', {
-    day: '2-digit', month: 'short', year: 'numeric',
-    hour: '2-digit', minute: '2-digit',
-  });
-const STATUS_CONFIG = {
-  Processing: { color: '#f59e0b', bg: '#fef3c7', icon: Clock,        label: 'Processing'  },
-  Shipped:    { color: '#3b82f6', bg: '#dbeafe', icon: Truck,         label: 'Shipped'     },
-  Delivered:  { color: '#10b981', bg: '#d1fae5', icon: CheckCircle,   label: 'Delivered'   },
-  Cancelled:  { color: '#ef4444', bg: '#fee2e2', icon: XCircle,       label: 'Cancelled'   },
-};
+
 const STEPS = ['Processing', 'Shipped', 'Delivered'];
+
 const OrderDetail = () => {
   const { id } = useParams();
+  usePageTitle(`Order #${id?.slice(0, 8).toUpperCase()}`);
   const { user, token } = useContext(AuthContext);
+  const { showToast } = useContext(ToastContext);
   const navigate = useNavigate();
+
   const [order, setOrder] = useState(null);
+  const [returnReq, setReturnReq] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [returnForm, setReturnForm] = useState({ requestType: 'Return', reason: '' });
+  const [submittingReturn, setSubmittingReturn] = useState(false);
+
   useEffect(() => {
-    if (!user) { navigate('/login'); return; }
+    if (!user) {
+      navigate('/login');
+      return;
+    }
     const fetchOrder = async () => {
       try {
-        const res = await fetch(`/api/orders/${id}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) {
-          setOrder(await res.json());
+        const [ordRes, retRes] = await Promise.all([
+          fetch(`/api/orders/${id}`, { headers: { Authorization: `Bearer ${token}` } }),
+          fetch('/api/returns/my', { headers: { Authorization: `Bearer ${token}` } }),
+        ]);
+
+        if (ordRes.ok) {
+          setOrder(await ordRes.json());
         } else {
-          const data = await res.json();
+          const data = await ordRes.json();
           setError(data.message || 'Order not found.');
         }
+
+        if (retRes.ok) {
+          const myReturns = await retRes.json();
+          const match = (myReturns || []).find((r) => (r.order?._id || r.order) === id);
+          if (match) setReturnReq(match);
+        }
       } catch {
-        setError('Failed to load order. Please try again.');
+        setError('Failed to load order details.');
       } finally {
         setLoading(false);
       }
     };
     fetchOrder();
   }, [id, user, token, navigate]);
+
+  const handleCancelOrder = async () => {
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/orders/${id}/cancel`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setOrder(data);
+        showToast('Order cancelled and stock restored.', 'info');
+      } else {
+        showToast(data.message || 'Could not cancel order', 'error');
+      }
+    } catch {
+      showToast('Network error cancelling order', 'error');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleSubmitReturn = async (e) => {
+    e.preventDefault();
+    setSubmittingReturn(true);
+    try {
+      const res = await fetch('/api/returns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          orderId: order._id,
+          requestType: returnForm.requestType,
+          reason: returnForm.reason,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setReturnReq(data);
+        setShowReturnModal(false);
+        showToast('Service / Return request submitted successfully.', 'success');
+      } else {
+        showToast(data.message || 'Could not submit request', 'error');
+      }
+    } catch {
+      showToast('Network error submitting request', 'error');
+    } finally {
+      setSubmittingReturn(false);
+    }
+  };
+
   if (!user) return null;
-  if (loading) return (
-    <div style={{ padding: '60px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
-      <Package size={40} style={{ marginBottom: '16px', opacity: 0.4 }} />
-      <p>Loading order details...</p>
-    </div>
-  );
-  if (error) return (
-    <div className="order-detail-error">
-      <XCircle size={48} style={{ color: 'var(--danger-color)', marginBottom: '16px' }} />
-      <h3>{error}</h3>
-      <Link to="/dashboard" className="btn btn-outline" style={{ marginTop: '16px', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-        <ArrowLeft size={16} /> Back to Dashboard
-      </Link>
-    </div>
-  );
-  const status = order.status || 'Processing';
-  const cfg    = STATUS_CONFIG[status] || STATUS_CONFIG.Processing;
-  const StatusIcon = cfg.icon;
-  const stepIdx = STEPS.indexOf(status);
-  return (
-    <div style={{ padding: '40px 0', maxWidth: '960px', margin: '0 auto' }}>
-      <div style={{ marginBottom: '28px' }}>
-        <Link to="/dashboard" className="order-back-link">
-          <ArrowLeft size={16} /> Back to My Orders
+
+  if (loading) {
+    return (
+      <div style={{ padding: '60px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
+        <Package size={40} style={{ marginBottom: '12px', opacity: 0.4 }} />
+        <p>Loading order details...</p>
+      </div>
+    );
+  }
+
+  if (error || !order) {
+    return (
+      <div className="empty-state" style={{ margin: '60px 0' }}>
+        <XCircle size={48} style={{ color: 'var(--danger-color)', marginBottom: '12px' }} />
+        <h3>{error || 'Order not found'}</h3>
+        <Link to="/dashboard" className="btn btn-outline" style={{ marginTop: '16px' }}>
+          <ArrowLeft size={15} /> Back to My Orders
         </Link>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginTop: '20px' }}>
+      </div>
+    );
+  }
+
+  const status = order.status || 'Processing';
+  const cfg = ORDER_STATUS_CONFIG[status] || ORDER_STATUS_CONFIG.Processing;
+  const stepIdx = status === 'Pending' ? 0 : STEPS.indexOf(status);
+
+  const iconMap = {
+    Pending: Clock,
+    Processing: Clock,
+    Shipped: Truck,
+    Delivered: CheckCircle2,
+    Cancelled: XCircle,
+  };
+  const StatusIcon = iconMap[status] || Clock;
+  const canCancel = ['Pending', 'Processing'].includes(status);
+  const canReturn = status === 'Delivered' && !returnReq;
+
+  return (
+    <div style={{ padding: '36px 0 64px', maxWidth: '980px', margin: '0 auto' }}>
+      <div style={{ marginBottom: '24px' }}>
+        <Link to="/dashboard" className="btn btn-outline btn-sm no-print" style={{ marginBottom: '16px' }}>
+          <ArrowLeft size={15} /> Back to My Orders
+        </Link>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px' }}>
           <div>
-            <h2 style={{ marginBottom: '4px' }}>Order Details</h2>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-              Order <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>#{order._id.toUpperCase()}</span>
-              &nbsp;·&nbsp; Placed on {formatDate(order.createdAt)}
+            <h1 className="font-display" style={{ fontSize: '2.1rem', marginBottom: '4px' }}>
+              Chronos Tax Invoice &amp; Order Status
+            </h1>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+              Order <span className="font-mono" style={{ fontWeight: 700, color: 'var(--text-main)' }}>#{order._id.toUpperCase()}</span>
+              {' · '}Placed on {formatDate(order.createdAt)}
             </p>
           </div>
-          <span className="order-status-badge" style={{ background: cfg.bg, color: cfg.color }}>
-            <StatusIcon size={15} />
-            {cfg.label}
-          </span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: cfg.bg, color: cfg.color, padding: '6px 14px', borderRadius: '999px', fontWeight: 700, fontSize: '0.85rem' }}>
+              <StatusIcon size={15} /> {cfg.label}
+            </span>
+            <button onClick={() => window.print()} className="btn btn-outline btn-sm no-print">
+              <Printer size={15} /> Print Invoice
+            </button>
+            {canCancel && (
+              <button
+                onClick={handleCancelOrder}
+                disabled={cancelling}
+                className="btn btn-danger btn-sm no-print"
+              >
+                {cancelling ? 'Cancelling...' : 'Cancel Order'}
+              </button>
+            )}
+            {canReturn && (
+              <button
+                onClick={() => setShowReturnModal(true)}
+                className="btn btn-gold-outline btn-sm no-print"
+              >
+                <RotateCcw size={14} /> Return / Warranty
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {returnReq && (
+        <div
+          style={{
+            padding: '14px 18px',
+            borderRadius: '10px',
+            background: 'var(--primary-soft)',
+            border: '1px solid var(--primary-border)',
+            marginBottom: '20px',
+            fontSize: '0.88rem',
+          }}
+        >
+          <strong style={{ color: 'var(--primary-color)' }}>
+            {returnReq.requestType} Status: {returnReq.status}
+          </strong>
+          <div style={{ color: 'var(--text-muted)', marginTop: '4px' }}>
+            Reason: {returnReq.reason}
+            {returnReq.adminNote && (
+              <div style={{ marginTop: '4px', color: 'var(--text-main)' }}>
+                <strong>Concierge Update:</strong> {returnReq.adminNote}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {status !== 'Cancelled' && (
         <div className="order-progress-card">
           <div className="order-progress-track">
             {STEPS.map((step, i) => {
-              const done    = i <= stepIdx;
-              const SCfg    = STATUS_CONFIG[step];
-              const SIcon   = SCfg.icon;
+              const done = i <= stepIdx;
+              const StepIcon = iconMap[step];
               return (
                 <React.Fragment key={step}>
                   <div className="order-progress-step">
-                    <div className="order-progress-dot" style={{
-                      background: done ? 'var(--primary-color)' : 'var(--border-color)',
-                      color:      done ? '#000' : 'var(--text-muted)',
-                      border:     done ? '2px solid var(--primary-color)' : '2px solid var(--border-color)',
-                    }}>
-                      <SIcon size={16} />
+                    <div
+                      className="order-progress-dot"
+                      style={{
+                        background: done ? 'var(--primary-color)' : 'var(--surface-subtle)',
+                        color: done ? 'var(--primary-contrast)' : 'var(--text-muted)',
+                        border: `2px solid ${done ? 'var(--primary-color)' : 'var(--border-color)'}`,
+                      }}
+                    >
+                      <StepIcon size={16} />
                     </div>
-                    <span className="order-progress-label" style={{ color: done ? 'var(--primary-color)' : 'var(--text-muted)', fontWeight: done ? 600 : 400 }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: done ? 700 : 500, color: done ? 'var(--primary-color)' : 'var(--text-muted)' }}>
                       {step}
                     </span>
                   </div>
@@ -117,111 +261,229 @@ const OrderDetail = () => {
               );
             })}
           </div>
+          {order.trackingNumber && (
+            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-color)', fontSize: '0.84rem', textAlign: 'center' }}>
+              Courier Tracking ID: <strong className="font-mono" style={{ color: 'var(--primary-color)' }}>{order.trackingNumber}</strong>
+            </div>
+          )}
         </div>
       )}
+
       <div className="order-detail-grid">
         <div>
           <div className="order-detail-card">
-            <div className="order-detail-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
               <ShoppingBag size={18} style={{ color: 'var(--primary-color)' }} />
-              <h4>Items Ordered ({order.orderItems?.length || 0})</h4>
+              <h4 style={{ margin: 0 }}>Timepieces Ordered ({order.orderItems?.length || 0})</h4>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {order.orderItems?.map((item, idx) => (
-                <div key={idx} className="order-item-row">
+                <div
+                  key={idx}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '14px',
+                    padding: '12px',
+                    background: 'var(--bg-color)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '10px',
+                  }}
+                >
                   <img
                     src={item.image}
                     alt={item.name}
-                    className="order-item-img"
+                    style={{ width: '64px', height: '64px', objectFit: 'contain', background: '#fff', borderRadius: '8px', padding: '4px' }}
                     onError={(e) => { e.target.src = 'https://placehold.co/70x70?text=Watch'; }}
                   />
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 600, marginBottom: '4px' }}>{item.name}</div>
-                    <div style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>Qty: {item.quantity || item.qty}</div>
+                    <Link to={`/product/${item.product}`} style={{ fontWeight: 700 }}>{item.name}</Link>
+                    {item.variantLabel && (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--primary-color)' }}>{item.variantLabel}</div>
+                    )}
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                      Qty: {item.quantity || item.qty} × {formatINR(item.price)}
+                    </div>
                   </div>
-                  <div style={{ fontWeight: 700, color: 'var(--primary-color)', whiteSpace: 'nowrap' }}>
+                  <div className="font-mono" style={{ fontWeight: 700, color: 'var(--primary-color)' }}>
                     {formatINR(item.price * (item.quantity || item.qty))}
                   </div>
                 </div>
               ))}
             </div>
           </div>
+
           <div className="order-detail-card" style={{ marginTop: '20px' }}>
-            <div className="order-detail-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
               <MapPin size={18} style={{ color: 'var(--primary-color)' }} />
-              <h4>Shipping Address</h4>
+              <h4 style={{ margin: 0 }}>Delivery Destination</h4>
             </div>
-            {order.shippingAddress ? (
-              <address style={{ fontStyle: 'normal', color: 'var(--text-muted)', lineHeight: '1.8', fontSize: '0.92rem' }}>
-                <strong style={{ color: 'var(--text-main)', display: 'block', marginBottom: '4px' }}>
-                  {order.shippingAddress.fullName || order.shippingAddress.name || '—'}
+            {order.shippingAddress && (
+              <address style={{ fontStyle: 'normal', color: 'var(--text-muted)', lineHeight: 1.75, fontSize: '0.9rem' }}>
+                <strong style={{ color: 'var(--text-main)', display: 'block' }}>
+                  {order.shippingAddress.fullName || order.user?.name || 'Customer'}
                 </strong>
                 {order.shippingAddress.address}<br />
-                {order.shippingAddress.city}, {order.shippingAddress.state} – {order.shippingAddress.postalCode}<br />
+                {order.shippingAddress.city}{order.shippingAddress.state ? `, ${order.shippingAddress.state}` : ''} – {order.shippingAddress.postalCode}<br />
                 {order.shippingAddress.country || 'India'}
+                {order.shippingAddress.phone && <><br />Phone: {order.shippingAddress.phone}</>}
               </address>
-            ) : (
-              <p style={{ color: 'var(--text-muted)' }}>No shipping address on record.</p>
+            )}
+            {order.giftNote && (
+              <div style={{ marginTop: '14px', padding: '10px 14px', borderRadius: '8px', background: 'var(--primary-soft)', fontSize: '0.84rem', display: 'flex', gap: '8px' }}>
+                <Gift size={16} style={{ color: 'var(--primary-color)', flexShrink: 0, marginTop: '2px' }} />
+                <span><strong>Gift Note:</strong> "{order.giftNote}"</span>
+              </div>
             )}
           </div>
+
+          {/* Audit Status History Timeline */}
+          {Array.isArray(order.statusHistory) && order.statusHistory.length > 0 && (
+            <div className="order-detail-card" style={{ marginTop: '20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
+                <Clock size={18} style={{ color: 'var(--primary-color)' }} />
+                <h4 style={{ margin: 0 }}>Order Audit Timeline</h4>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {order.statusHistory.map((h, i) => (
+                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '0.84rem', borderLeft: '2px solid var(--primary-color)', paddingLeft: '12px' }}>
+                    <div>
+                      <strong style={{ color: 'var(--primary-color)' }}>{h.status}</strong>
+                      {h.note && <div style={{ color: 'var(--text-muted)' }}>{h.note}</div>}
+                    </div>
+                    <span className="font-mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                      {formatDateTime(h.changedAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+
         <div>
           <div className="order-detail-card">
-            <div className="order-detail-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
               <CreditCard size={18} style={{ color: 'var(--primary-color)' }} />
-              <h4>Order Summary</h4>
+              <h4 style={{ margin: 0 }}>Payment Summary</h4>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div className="order-summary-line">
-                <span>Subtotal</span>
-                <span>{formatINR(order.itemsPrice || order.totalPrice)}</span>
-              </div>
-              <div className="order-summary-line">
-                <span>Shipping</span>
-                <span style={{ color: 'var(--success-color)' }}>
-                  {(!order.shippingPrice || order.shippingPrice === 0) ? 'Free' : formatINR(order.shippingPrice)}
-                </span>
-              </div>
-              <div style={{ height: '1px', background: 'var(--border-color)', margin: '4px 0' }} />
-              <div className="order-summary-line order-summary-total">
-                <span>Total Paid</span>
-                <span>{formatINR(order.totalPrice)}</span>
-              </div>
+            <div className="summary-row">
+              <span>Items Subtotal</span>
+              <span className="font-mono">{formatINR(order.itemsPrice || order.totalPrice)}</span>
             </div>
-            <div style={{ marginTop: '20px', padding: '14px', background: 'var(--bg-color)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-              <div className="order-meta-row">
-                <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Payment Method</span>
-                <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{order.paymentMethod || 'COD'}</span>
+            <div className="summary-row">
+              <span>{order.deliveryOption || 'Standard Insured'}</span>
+              <span className="font-mono" style={{ color: !order.shippingPrice ? 'var(--success-color)' : 'inherit' }}>
+                {!order.shippingPrice ? 'FREE' : formatINR(order.shippingPrice)}
+              </span>
+            </div>
+            {order.discountAmount > 0 && (
+              <div className="summary-row" style={{ color: 'var(--success-color)', fontWeight: 600 }}>
+                <span>Promo ({order.couponCode})</span>
+                <span className="font-mono">-{formatINR(order.discountAmount)}</span>
               </div>
-              <div className="order-meta-row" style={{ marginTop: '10px' }}>
-                <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Ordered On</span>
-                <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{formatDateTime(order.createdAt)}</span>
+            )}
+            <hr style={{ borderColor: 'var(--border-color)', margin: '12px 0' }} />
+            <div className="summary-row" style={{ fontWeight: 800, fontSize: '1.08rem', color: 'var(--text-main)' }}>
+              <span>Total</span>
+              <span className="font-mono" style={{ color: 'var(--primary-color)' }}>{formatINR(order.totalPrice)}</span>
+            </div>
+
+            <div style={{ marginTop: '16px', padding: '14px', background: 'var(--bg-color)', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Method</span>
+                <strong>{order.paymentMethod}</strong>
               </div>
-              {order.isDelivered && order.deliveredAt && (
-                <div className="order-meta-row" style={{ marginTop: '10px' }}>
-                  <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Delivered On</span>
-                  <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--success-color)' }}>
-                    {formatDateTime(order.deliveredAt)}
-                  </span>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Payment Status</span>
+                <strong style={{ color: order.isPaid ? 'var(--success-color)' : 'var(--warning-color)' }}>
+                  {order.isPaid ? 'Verified & Paid' : 'Pay on Delivery'}
+                </strong>
+              </div>
+              {order.paymentResult?.transactionId && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Ref ID</span>
+                  <span className="font-mono">{order.paymentResult.transactionId}</span>
                 </div>
               )}
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Ordered</span>
+                <span>{formatDateTime(order.createdAt)}</span>
+              </div>
             </div>
-            <Link to="/dashboard" className="btn btn-outline" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', marginTop: '20px', width: '100%' }}>
-              <ArrowLeft size={15} /> Back to Dashboard
-            </Link>
           </div>
-          <div className="order-detail-card" style={{ marginTop: '20px', background: 'rgba(184,150,12,0.05)', border: '1px solid rgba(184,150,12,0.2)' }}>
-            <h4 style={{ marginBottom: '8px', fontSize: '0.95rem' }}>Need Help?</h4>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: '1.6', marginBottom: '14px' }}>
-              For any issue with this order, feel free to reach out to our support team.
+
+          {/* Digital Chronos Authenticity Certificate */}
+          <div
+            className="order-detail-card"
+            style={{
+              marginTop: '20px',
+              background: 'var(--primary-soft)',
+              border: '1.5px solid var(--primary-border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
+              <Award size={20} style={{ color: 'var(--primary-color)' }} />
+              <h4 className="font-display" style={{ margin: 0, fontSize: '1.2rem' }}>
+                Certificate of Authenticity
+              </h4>
+            </div>
+            <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', lineHeight: 1.65, marginBottom: '12px' }}>
+              CHRONOS certifies that all timepieces in Order{' '}
+              <strong className="font-mono" style={{ color: 'var(--text-main)' }}>
+                #{order._id.substring(0, 10).toUpperCase()}
+              </strong>{' '}
+              passed our 14-point mechanical, serial, and casing authentication inspection.
             </p>
-            <Link to="/contact" className="btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '10px' }}>
-              Contact Support
-            </Link>
+            <div style={{ fontSize: '0.76rem', color: 'var(--primary-color)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '1px' }}>
+              ✓ Official Seal · Chronos Horology Lab
+            </div>
           </div>
         </div>
       </div>
+
+      {showReturnModal && (
+        <div className="modal-overlay" onClick={() => setShowReturnModal(false)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 style={{ margin: 0 }}>Request Return / Warranty Service</h3>
+              <button className="modal-close" onClick={() => setShowReturnModal(false)}>
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitReturn}>
+              <div className="form-group">
+                <label>Request Type</label>
+                <select
+                  className="form-control"
+                  value={returnForm.requestType}
+                  onChange={(e) => setReturnForm({ ...returnForm, requestType: e.target.value })}
+                >
+                  <option value="Return">7-Day Return &amp; Refund</option>
+                  <option value="Exchange">Exchange for Another Variant / Model</option>
+                  <option value="Warranty Service">Warranty Service / Sizing Adjustment</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Details &amp; Reason</label>
+                <textarea
+                  className="form-control"
+                  rows={4}
+                  placeholder="Describe your request (minimum 10 characters)..."
+                  value={returnForm.reason}
+                  onChange={(e) => setReturnForm({ ...returnForm, reason: e.target.value })}
+                  required
+                />
+              </div>
+              <button type="submit" className="btn" style={{ width: '100%' }} disabled={submittingReturn}>
+                {submittingReturn ? 'Submitting Request...' : 'Submit Concierge Request'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
 export default OrderDetail;
